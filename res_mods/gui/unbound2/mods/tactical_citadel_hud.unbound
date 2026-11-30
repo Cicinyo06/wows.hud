@@ -1,0 +1,721 @@
+# TacticalCitadelHUD (Unbound 2)
+
+(def constant TCH_CONFIG {
+	defaultOffsetX: 205,
+	defaultOffsetY: 115,
+
+	panelWidth: 296,
+	bgAlpha: 0.84,
+	scale: 1.0,
+
+	showWithoutTarget: false,
+	showOnCtrl: true,
+
+	# Angle colors (0-30 red, 30-45 yellow, 45-90 green)
+	colorRed: 0xFF4D4D,
+	colorYellow: 0xFFD147,
+	colorGreen: 0x4CE88A,
+	colorMuted: 0x94A3B8,
+	colorAccent: 0x38BDF8,
+	colorWhite: 0xF8FAFC
+})
+
+
+# Text Styles
+(def css $TCH_TextBase ()
+	(fontFamily = '$WWSDefaultFont')
+	(fontSize = 12)
+	(textColor = 0xE2E8F0)
+	(hitTest = false)
+	(filters
+		(dropShadow
+			(distance = 1)
+			(angle = 90)
+			(color = 0x000000)
+			(alpha = 0.85)
+			(blurX = 2.0)
+			(blurY = 2.0)
+			(strength = 1.2)
+			(quality = 1)
+		)
+	)
+)
+
+(def css $TCH_TextBold ()
+	(extends $TCH_TextBase)
+	(fontFamily = '$WWSDefaultFontBold')
+	(textColor = 0xFFFFFF)
+)
+
+(def css $TCH_Label ()
+	(extends $TCH_TextBase)
+	(fontSize = 11)
+	(textColor = 0x94A3B8)
+)
+
+(def css $TCH_BigAngle ()
+	(extends $TCH_TextBold)
+	(fontSize = 17)
+)
+
+
+# Locked target tracker
+(def macro TCH_TARGET_TRACKER (_avatars:expression, _targetId:expression)
+	(controller $Repeat renderer='TCH_TargetTrackerItem'
+		(bind count "_avatars.items.length"
+			(event "_avatars.evAdded")
+			(event "_avatars.evRemoved")
+		)
+		(exprs
+			(scope
+				(bind _currentTargetId "_targetId")
+			)
+		)
+	)
+)
+
+(def element TCH_TargetTrackerItem () layout=false
+	(scope
+		(var _currentTargetId:number = 0)
+		(var avatars:gfx = "$datahub.getCollection(CC.avatar)")
+		(var trackedEntity:gfx = "avatars.items[$index]" watch=false)
+		(var targetComponent:gfx = "trackedEntity && trackedEntity.hasComponent(CC.target) ? trackedEntity.target : null"
+			(event "trackedEntity.evAdded")
+			(event "trackedEntity.evRemoved")
+		)
+		(var targetFlags:number = "targetComponent ? targetComponent.flags : 0"
+			(event "targetComponent.evFlagsChanged")
+		)
+		(var isTargetLocked:bool = "(targetFlags & LOCKABLE_WEAPONS) > 0")
+	)
+	(dispatch evTchTargetChanged args="{entity: isTargetLocked ? trackedEntity : null}" dir="EventDirection.UP"
+		(bind enabled "isTargetLocked || _currentTargetId == trackedEntity.id")
+		(event "targetComponent.evFlagsChanged")
+	)
+	(dispatch evTchTargetChanged args="{entity: trackedEntity}" dir="EventDirection.UP" on='addedToStage'
+		(bind enabled "isTargetLocked")
+	)
+)
+
+
+# Main HUD element
+(def element TacticalCitadelHUD () layout=true
+	(bindcall externalCall 'inputMapping.onAction' "['createParamsForAllShipsInBattle', {}]" on='addedToStage')
+
+	(scope
+		(macro STAGE_SIZE)
+
+		# Client language probe (1..11)
+		(var probeBattles:str = "tr('IDS_BATTLES')")
+		(var detectedLangIdx:number = "probeBattles == 'Savaşlar' ? 2
+										: probeBattles == 'Gefechte' ? 3
+										: probeBattles == 'Batailles' ? 4
+										: probeBattles == 'Bitwy' ? 5
+										: probeBattles == 'Batallas' ? 6
+										: probeBattles == 'Battaglie' ? 7
+										: probeBattles == 'Bitvy' ? 8
+										: probeBattles == 'Gevechten' ? 9
+										: probeBattles == 'Бої' ? 10
+										: probeBattles == 'Бои' ? 11
+										: 1")
+
+		# Drag and language click nonces
+		(event evTchDragStart)
+		(event evTchDragStop)
+		(event evTchLangClick)
+
+		(var dragStartNonce:number = 0 watch=false)
+		(bind dragStartNonce "dragStartNonce + 1" watch=false init=false (event "evTchDragStart"))
+
+		(var dragStopNonce:number = 0 watch=false)
+		(bind dragStopNonce "dragStopNonce + 1" watch=false init=false (event "evTchDragStop"))
+
+		(var langCycleNonce:number = 0 watch=false)
+		(bind langCycleNonce "langCycleNonce + 1" watch=false init=false (event "evTchLangClick"))
+
+		# Backend HUD component
+		(var tchWatcher:gfx = "$datahub.getPrimWatcher(CC.mods_DataComponent, 'modTacticalCitadelHUD')")
+		(var tchEntity:gfx = "tchWatcher.entity" (event "tchWatcher.event"))
+		(var tchComp:gfx = "tchEntity ? tchEntity.mods_DataComponent : null")
+		(var tchData:gfx = "tchComp ? tchComp.data : null" (event "tchComp.evDataChanged"))
+
+		(var pyVisible:bool = "tchData != null ? tchData.visible : true")
+		(var offsetX:number = "tchData != null ? tchData.offsetX : TCH_CONFIG.defaultOffsetX")
+		(var offsetY:number = "tchData != null ? tchData.offsetY : TCH_CONFIG.defaultOffsetY")
+		(var isDragging:bool = "tchData != null ? tchData.isDragging : false")
+		(var selfCaliberMm:number = "tchData != null ? tchData.selfCaliberMm : 0")
+		(var selfOvermatchMm:number = "tchData != null ? tchData.selfOvermatchMm : 0")
+		(var selfShellSpeed:number = "tchData != null ? tchData.selfShellSpeed : 0")
+		(var activeLangUpper:str = "tchData && tchData.langUpper ? tchData.langUpper : 'EN'")
+
+		# Localized labels
+		(var txtDragHint:str = "tchData && tchData.loc_drag_hint ? tchData.loc_drag_hint : 'CTRL + DRAG  (Shift: Snap)'")
+		(var txtNoTarget:str = "tchData && tchData.loc_no_target ? tchData.loc_no_target : 'No Target'")
+		(var txtTargetAngle:str = "tchData && tchData.loc_target_angle ? tchData.loc_target_angle : 'TARGET ANGLE'")
+		(var txtSelfAngle:str = "tchData && tchData.loc_self_angle ? tchData.loc_self_angle : 'YOUR ANGLE'")
+		(var txtBounce:str = "tchData && tchData.loc_status_bounce ? tchData.loc_status_bounce : 'BOUNCE'")
+		(var txtChance:str = "tchData && tchData.loc_status_chance ? tchData.loc_status_chance : 'RNG'")
+		(var txtPen:str = "tchData && tchData.loc_status_pen ? tchData.loc_status_pen : 'PEN'")
+		(var txtAngled:str = "tchData && tchData.loc_self_angled ? tchData.loc_self_angled : 'ANGLED'")
+		(var txtRisk:str = "tchData && tchData.loc_self_risk ? tchData.loc_self_risk : 'RISK'")
+		(var txtBroadside:str = "tchData && tchData.loc_self_broadside ? tchData.loc_self_broadside : 'BROADSIDE'")
+		(var txtUnitSec:str = "tchData && tchData.loc_unit_sec ? tchData.loc_unit_sec : 's'")
+		(var txtUnitKm:str = "tchData && tchData.loc_unit_km ? tchData.loc_unit_km : 'km'")
+		(var txtLabelArmor:str = "tchData && tchData.loc_label_armor ? tchData.loc_label_armor : 'Bow / Stern:'")
+		(var txtLabelGun:str = "tchData && tchData.loc_label_gun ? tchData.loc_label_gun : 'Gun'")
+		(var txtLabelCitadel:str = "tchData && tchData.loc_label_citadel ? tchData.loc_label_citadel : 'CITADEL:'")
+		(var txtOmNa:str = "tchData && tchData.loc_om_na ? tchData.loc_om_na : 'Caliber N/A'")
+
+		# Cursor state (Ctrl)
+		(var mouseComp:gfx = "$datahub.getSingleComponent(CC.mouse)")
+		(var isCursorActive:bool = "mouseComp ? mouseComp.active : false" (event "mouseComp.evActiveChanged"))
+		(var panelLeft:number = "(stageWidth / 2) + offsetX")
+		(var panelTop:number = "(stageHeight / 2) + offsetY")
+
+		# Camera and target state
+		(event evTchTargetChanged)
+
+		(var avatarsCollection:gfx = "$datahub.getCollection(CC.avatar)")
+		(var selfAvatarEntity:gfx = "$datahub.getSingleEntity(CC.playerAvatar)")
+		(var isSelfAlive:bool = "selfAvatarEntity && selfAvatarEntity.hasComponent(CC.health) ? selfAvatarEntity.health.isAlive : false"
+			(event "selfAvatarEntity.health.evIsAliveChanged")
+		)
+
+		(var cameraEntity:gfx = "$datahub.getSingleEntity(CC.camera)")
+		(var isTacticalMap:bool = "cameraEntity && cameraEntity.camera ? cameraEntity.camera.isTactical : false"
+			(event "cameraEntity.camera.evTacticalStateChanged")
+		)
+
+		(var currentTarget:gfx = "$event.entity" watch=false init=false
+			(event "evTchTargetChanged")
+		)
+		(var targetEntityId:number = "currentTarget ? currentTarget.id : 0")
+		(var targetEntity:gfx = "targetEntityId > 0 ? $datahub.getEntity(targetEntityId) : null")
+
+		(var targetComp:gfx = "targetEntity && targetEntity.hasComponent(CC.target) ? targetEntity.target : null"
+			(event "targetEntity.evAdded")
+			(event "targetEntity.evRemoved")
+		)
+		(var targetFlags:number = "targetComp ? targetComp.flags : 0"
+			(event "targetComp.evChanged")
+			(event "targetComp.evFlagsChanged")
+		)
+		(var isTargetLocked:bool = "targetEntity != null && (targetFlags & LOCKABLE_WEAPONS) > 0")
+		(var isTargetAlive:bool = "targetEntity && targetEntity.hasComponent(CC.health) ? targetEntity.health.isAlive : false"
+			(event "targetEntity.health.evIsAliveChanged")
+		)
+		(var targetWorldVisible:bool = "targetEntity && targetEntity.hasComponent(CC.visibility) ? targetEntity.visibility.visible : false"
+			(event "targetEntity.visibility.evChanged")
+		)
+		(var targetMapVisible:bool = "targetEntity && targetEntity.hasComponent(CC.visibility) ? targetEntity.visibility.mapVisible : false"
+			(event "targetEntity.visibility.evChanged")
+		)
+		(var isTargetVisible:bool = "targetWorldVisible && targetMapVisible")
+
+		(var hasActiveTarget:bool = "isTargetLocked && isTargetAlive && isTargetVisible")
+		(var isPanelVisible:bool = "isSelfAlive && !isTacticalMap && pyVisible && (hasActiveTarget || TCH_CONFIG.showWithoutTarget || (isCursorActive && TCH_CONFIG.showOnCtrl) || isDragging)")
+
+		# Relative angles (0-90 deg)
+		(var selfMapPos:gfx = "selfAvatarEntity && selfAvatarEntity.hasComponent(CC.mapPosition) ? selfAvatarEntity.mapPosition : null")
+		(var selfYaw:number = "selfMapPos ? radToGrad(selfMapPos.yaw) : 0" (event "evEnterFrame"))
+		(var selfPos:gfx = "selfMapPos ? selfMapPos.position : null")
+		(var selfPosX:number = "selfPos ? selfPos.x : 0" (event "evEnterFrame"))
+		(var selfPosY:number = "selfPos ? selfPos.y : 0" (event "evEnterFrame"))
+
+		(var targetMapPos:gfx = "targetEntity && targetEntity.hasComponent(CC.mapPosition) ? targetEntity.mapPosition : null")
+		(var targetYaw:number = "targetMapPos ? radToGrad(targetMapPos.yaw) : 0" (event "evEnterFrame"))
+		(var targetPos:gfx = "targetMapPos ? targetMapPos.position : null")
+		(var targetPosX:number = "targetPos ? targetPos.x : 0" (event "evEnterFrame"))
+		(var targetPosY:number = "targetPos ? targetPos.y : 0" (event "evEnterFrame"))
+
+		(var deltaX:number = "targetPosX - selfPosX")
+		(var deltaY:number = "targetPosY - selfPosY")
+
+		(var rawTargetDeg:number = "round(radToGrad(atan2(deltaY, deltaX)) - targetYaw - 90)")
+		(var normTargetDeg:number = "rawTargetDeg + ((rawTargetDeg > 540) ? -720 : (rawTargetDeg > 180) ? -360 : (rawTargetDeg < -540) ? 720 : (rawTargetDeg < -180) ? 360 : 0)")
+		(var absTargetDeg:number = "abs(normTargetDeg)")
+		(var targetAngle90:number = "hasActiveTarget ? (absTargetDeg > 90 ? 180 - absTargetDeg : absTargetDeg) : 0")
+
+		(var rawSelfDeg:number = "round(180 + selfYaw + radToGrad(atan2(deltaX, deltaY)))")
+		(var normSelfDeg:number = "rawSelfDeg + ((rawSelfDeg > 540) ? -720 : (rawSelfDeg > 180) ? -360 : (rawSelfDeg < -540) ? 720 : (rawSelfDeg < -180) ? 360 : 0)")
+		(var absSelfDeg:number = "abs(normSelfDeg)")
+		(var selfAngle90:number = "hasActiveTarget ? (absSelfDeg > 90 ? 180 - absSelfDeg : absSelfDeg) : 0")
+
+		(var targetAngleColor:number = "!hasActiveTarget ? TCH_CONFIG.colorMuted
+										: (targetAngle90 <= 30) ? TCH_CONFIG.colorRed
+										: (targetAngle90 <= 45) ? TCH_CONFIG.colorYellow
+										: TCH_CONFIG.colorGreen")
+		(var targetAngleStatus:str = "!hasActiveTarget ? '--'
+										: (targetAngle90 <= 30) ? txtBounce
+										: (targetAngle90 <= 45) ? txtChance
+										: txtPen")
+
+		(var selfAngleColor:number = "!hasActiveTarget ? TCH_CONFIG.colorMuted
+										: (selfAngle90 <= 30) ? TCH_CONFIG.colorGreen
+										: (selfAngle90 <= 45) ? TCH_CONFIG.colorYellow
+										: TCH_CONFIG.colorRed")
+		(var selfAngleStatus:str = "!hasActiveTarget ? '--'
+										: (selfAngle90 <= 30) ? txtAngled
+										: (selfAngle90 <= 45) ? txtRisk
+										: txtBroadside")
+
+		# Flight time and distance
+		(var crosshairEntity:gfx = "$datahub.getSingleEntity(CC.crosshair)")
+		(var aimAssist:gfx = "crosshairEntity ? crosshairEntity.aimAssist : null")
+		(var liveFlightTime:number = "aimAssist ? aimAssist.collisionTime : 0" (event "evEnterFrame"))
+
+		(var timerComp:gfx = "$datahub.getSingleComponent(CC.timer)")
+		(var targetDistKm:number = "targetEntity && targetEntity.hasComponent(CC.distance) ? targetEntity.distance.distanceToShip : 0"
+			(event "timerComp.evInfrequent")
+		)
+		(var estFlightTime:number = "(targetDistKm > 0 && selfShellSpeed > 0) ? ((targetDistKm * 1000) / (selfShellSpeed * 0.78)) : 0")
+		(var flightTimeText:str = "(liveFlightTime > 0.05) ? (formatFloatingPoint(liveFlightTime, 2) + ' ' + txtUnitSec)
+									: (estFlightTime > 0.05) ? ('~' + formatFloatingPoint(estFlightTime, 1) + ' ' + txtUnitSec)
+									: ('-- ' + txtUnitSec)")
+		(var distanceText:str = "(targetDistKm > 0) ? (formatFloatingPoint(targetDistKm, 1) + ' ' + txtUnitKm) : ('-- ' + txtUnitKm)")
+
+		# Per-ship component lookup
+		(var targetShipRef:gfx = "targetEntity && targetEntity.hasComponent(CC.avatar) && targetEntity.avatar.ship ? targetEntity.avatar.ship.ref.ship : null")
+		(var targetAvatarId:number = "targetEntity && targetEntity.hasComponent(CC.avatar) ? targetEntity.avatar.id : 0")
+		(var targetShipLevel:number = "targetShipRef ? targetShipRef.level : 8")
+		(var targetShipTier:str = "targetShipRef ? targetShipRef.levelRome : ''")
+		(var targetShipSubtype:str = "targetShipRef ? targetShipRef.subtype : 'Cruiser'")
+		(var targetShipShortName:str = "targetShipRef ? targetShipRef.shortName : ''")
+		(var targetShipName:str = "targetShipRef ? tr(targetShipRef.nameIDS) : txtNoTarget")
+
+		(var targetClassShort:str = "targetShipSubtype == 'Battleship' ? 'BB'
+									: targetShipSubtype == 'Cruiser' ? 'CA/CL'
+									: targetShipSubtype == 'Destroyer' ? 'DD'
+									: targetShipSubtype == 'AirCarrier' ? 'CV'
+									: targetShipSubtype == 'Submarine' ? 'SS'
+									: targetShipSubtype")
+
+		(var shipCompKey:str = "targetAvatarId > 0 ? ('modTchShip_' + toString(targetAvatarId)) : ''")
+		(var shipEntryW:gfx = "$datahub.getPrimWatcher(CC.mods_DataComponent, shipCompKey)")
+		(var shipEntryE:gfx = "shipEntryW.entity" (event "shipEntryW.event"))
+		(var shipEntryC:gfx = "shipEntryE ? shipEntryE.mods_DataComponent : null")
+		(var shipEntryD:gfx = "shipEntryC ? shipEntryC.data : null" (event "shipEntryC.evDataChanged"))
+
+		(var codeCompKey:str = "targetShipShortName != '' ? ('modTchCode_' + targetShipShortName) : ''")
+		(var codeEntryW:gfx = "$datahub.getPrimWatcher(CC.mods_DataComponent, codeCompKey)")
+		(var codeEntryE:gfx = "codeEntryW.entity" (event "codeEntryW.event"))
+		(var codeEntryC:gfx = "codeEntryE ? codeEntryE.mods_DataComponent : null")
+		(var codeEntryD:gfx = "codeEntryC ? codeEntryC.data : null" (event "codeEntryC.evDataChanged"))
+
+		(var pyShipInfo:gfx = "shipEntryD != null ? shipEntryD : codeEntryD")
+
+		# Fallback plating and overmatch
+		(var fallbackArmorMm:number = "targetShipSubtype == 'Battleship' ? (targetShipLevel >= 8 ? 32 : targetShipLevel >= 6 ? 26 : targetShipLevel == 5 ? 19 : 16)
+										: targetShipSubtype == 'Cruiser' ? (targetShipLevel >= 8 ? 25 : targetShipLevel >= 6 ? 16 : 13)
+										: targetShipSubtype == 'Destroyer' ? (targetShipLevel >= 8 ? 19 : targetShipLevel >= 6 ? 16 : 13)
+										: targetShipSubtype == 'AirCarrier' ? (targetShipLevel >= 10 ? 21 : targetShipLevel >= 8 ? 19 : 16)
+										: targetShipSubtype == 'Submarine' ? (targetShipLevel >= 9 ? 19 : 16)
+										: 25")
+		(var fallbackOmRatio:number = "selfCaliberMm > 0 ? (selfCaliberMm / 14.3) : 0")
+		(var fallbackCanOm:bool = "selfCaliberMm > 0 && fallbackArmorMm < fallbackOmRatio")
+		(var fallbackOmText:str = "selfCaliberMm <= 0 ? txtOmNa
+									: fallbackCanOm ? ('OVERMATCH! (' + toString(fallbackArmorMm) + 'mm < ' + formatFloatingPoint(fallbackOmRatio, 1) + ')')
+									: ('NO OM (' + toString(fallbackArmorMm) + 'mm >= ' + formatFloatingPoint(fallbackOmRatio, 1) + ')')")
+		(var fallbackOmColor:number = "selfCaliberMm <= 0 ? TCH_CONFIG.colorMuted : (fallbackCanOm ? TCH_CONFIG.colorGreen : TCH_CONFIG.colorRed)")
+
+		(var fbCatBB:str = "tchData && tchData.loc_cat_bb_general ? tchData.loc_cat_bb_general : 'BB GENERAL'")
+		(var fbCatCA:str = "tchData && tchData.loc_cat_ca_general ? tchData.loc_cat_ca_general : 'CA/CL GENERAL'")
+		(var fbCatDD:str = "tchData && tchData.loc_cat_dd_none ? tchData.loc_cat_dd_none : 'DD (NO CITADEL)'")
+		(var fbCatCV:str = "tchData && tchData.loc_cat_cv_general ? tchData.loc_cat_cv_general : 'CV CITADEL'")
+		(var fbCatSS:str = "tchData && tchData.loc_cat_ss_none ? tchData.loc_cat_ss_none : 'SS (NO CITADEL)'")
+		(var fbCatDef:str = "tchData && tchData.loc_cat_class_default ? tchData.loc_cat_class_default : 'GENERAL RULE'")
+
+		(var fbTipBB:str = "tchData && tchData.loc_tip_bb_general ? tchData.loc_tip_bb_general : 'Aim at waterline / under turrets'")
+		(var fbTipCA:str = "tchData && tchData.loc_tip_ca_general ? tchData.loc_tip_ca_general : 'Aim above waterline'")
+		(var fbTipDD:str = "tchData && tchData.loc_tip_dd_general ? tchData.loc_tip_dd_general : 'Shoot HE / SAP at center hull'")
+		(var fbTipCV:str = "tchData && tchData.loc_tip_cv_general ? tchData.loc_tip_cv_general : 'Aim midship waterline'")
+		(var fbTipSS:str = "tchData && tchData.loc_tip_ss_general ? tchData.loc_tip_ss_general : 'Use HE and depth charges'")
+		(var fbTipDef:str = "tchData && tchData.loc_tip_class_default ? tchData.loc_tip_class_default : 'Aim at waterline / under turrets'")
+
+		(var fallbackCitadelLabel:str = "targetShipSubtype == 'Battleship' ? fbCatBB
+										: targetShipSubtype == 'Cruiser' ? fbCatCA
+										: targetShipSubtype == 'Destroyer' ? fbCatDD
+										: targetShipSubtype == 'AirCarrier' ? fbCatCV
+										: targetShipSubtype == 'Submarine' ? fbCatSS
+										: fbCatDef")
+		(var fallbackCitadelTip:str = "targetShipSubtype == 'Battleship' ? fbTipBB
+										: targetShipSubtype == 'Cruiser' ? fbTipCA
+										: targetShipSubtype == 'Destroyer' ? fbTipDD
+										: targetShipSubtype == 'AirCarrier' ? fbTipCV
+										: targetShipSubtype == 'Submarine' ? fbTipSS
+										: fbTipDef")
+		(var fallbackCitadelColor:number = "targetShipSubtype == 'Cruiser' ? 0xFF7043
+											: targetShipSubtype == 'Battleship' ? 0x90CAF9
+											: targetShipSubtype == 'AirCarrier' ? 0xFF8A65
+											: 0xB0BEC5")
+
+		(var armorText:str = "pyShipInfo && pyShipInfo.armorText ? pyShipInfo.armorText : (toString(fallbackArmorMm) + ' / ' + toString(fallbackArmorMm) + ' mm')")
+		(var omText:str = "pyShipInfo && pyShipInfo.omText ? pyShipInfo.omText : fallbackOmText")
+		(var omColor:number = "pyShipInfo && pyShipInfo.omColor ? pyShipInfo.omColor : fallbackOmColor")
+		(var ownCaliberLabel:str = "selfCaliberMm > 0 ? (toString(selfCaliberMm) + 'mm') : '--'")
+
+		(var citadelLabel:str = "pyShipInfo && pyShipInfo.citadelLabel ? pyShipInfo.citadelLabel : fallbackCitadelLabel")
+		(var citadelTip:str = "pyShipInfo && pyShipInfo.citadelTip ? pyShipInfo.citadelTip : fallbackCitadelTip")
+		(var citadelColor:number = "pyShipInfo && pyShipInfo.citadelColor ? pyShipInfo.citadelColor : fallbackCitadelColor")
+	)
+
+	# Report client language on mount
+	(bindcall externalCall 'inputMapping.onAction'
+		"['setUserPref', {value: detectedLangIdx, name: 'chatBoxWidth', subName: 'tchDetectedLang'}]"
+		init=false watch=false on='addedToStage'
+	)
+
+	# Send UI events via setUserPref
+	(bindcall externalCall 'inputMapping.onAction'
+		"['setUserPref', {value: dragStartNonce, name: 'chatBoxWidth', subName: 'tchDragStart'}]"
+		init=false watch=false (bind trigger "dragStartNonce") (bind enabled "dragStartNonce > 0")
+	)
+	(bindcall externalCall 'inputMapping.onAction'
+		"['setUserPref', {value: dragStopNonce, name: 'chatBoxWidth', subName: 'tchDragStop'}]"
+		init=false watch=false (bind trigger "dragStopNonce") (bind enabled "dragStopNonce > 0")
+	)
+	(bindcall externalCall 'inputMapping.onAction'
+		"['setUserPref', {value: langCycleNonce, name: 'chatBoxWidth', subName: 'tchLangCycle'}]"
+		init=false watch=false (bind trigger "langCycleNonce") (bind enabled "langCycleNonce > 0")
+	)
+
+	# Stop drag on Ctrl release
+	(dispatch evTchDragStop args="{}" (bind enabled "!isCursorActive") (bind trigger "isCursorActive"))
+
+	# Target tracker
+	(macro TCH_TARGET_TRACKER _avatars="avatarsCollection" _targetId="targetEntityId")
+
+	# Root container
+	(style
+		(position = "absolute")
+		(bind width "stageWidth")
+		(bind height "stageHeight")
+	)
+
+	# Main panel
+	(block
+		(bind visible "isPanelVisible")
+		(style
+			(position = "absolute")
+			(bind left "panelLeft")
+			(bind top "panelTop")
+			(bind width "TCH_CONFIG.panelWidth")
+			(scaleX = "TCH_CONFIG.scale")
+			(scaleY = "TCH_CONFIG.scale")
+		)
+
+		# Drag surface
+		(block
+			(class $FullsizeAbsolute)
+			(style
+				(backgroundColor = 0x00FFFFFF)
+				(bind hitTest "isCursorActive")
+			)
+			(dispatch evTchDragStart args="{}" on='mouseDown' (bind enabled "isCursorActive"))
+			(dispatch evTchDragStop args="{}" on='stageMouseUp')
+			(dispatch evTchDragStop args="{}" on='releaseOutside')
+		)
+
+		# Background
+		(block
+			(class $FullsizeAbsolute)
+			(style
+				(hitTest = false)
+				(backgroundColor = 0xE00B131E)
+				(alpha = "TCH_CONFIG.bgAlpha")
+			)
+		)
+
+		# Borders
+		(block (style (position = "absolute") (left = 0) (top = 0) (width = 100%) (height = 2px) (bind backgroundColor "isCursorActive ? 0xFF38BDF8 : (0xEE000000 + targetAngleColor)") (hitTest = false)))
+		(block (style (position = "absolute") (left = 0) (bottom = 0) (width = 100%) (height = 1px) (bind backgroundColor "isCursorActive ? 0xCC38BDF8 : 0x5564748B") (hitTest = false)))
+		(block (style (position = "absolute") (left = 0) (top = 0) (width = 1px) (height = 100%) (bind backgroundColor "isCursorActive ? 0xCC38BDF8 : 0x5564748B") (hitTest = false)))
+		(block (style (position = "absolute") (right = 0) (top = 0) (width = 1px) (height = 100%) (bind backgroundColor "isCursorActive ? 0xCC38BDF8 : 0x5564748B") (hitTest = false)))
+
+		# Content container
+		(block
+			(style
+				(width = 100%)
+				(paddingLeft = 10px)
+				(paddingRight = 10px)
+				(paddingTop = 8px)
+				(paddingBottom = 8px)
+				(vgap = 5px)
+			)
+
+			# Ctrl header bar
+			(block
+				(bind visible "isCursorActive")
+				(style
+					(width = 100%)
+				)
+				(block
+					(class $FullsizeAbsolute)
+					(style
+						(backgroundColor = 0x4438BDF8)
+						(hitTest = false)
+					)
+				)
+				(hblock
+					(style
+						(width = 100%)
+						(paddingLeft = 6px)
+						(paddingRight = 4px)
+						(paddingTop = 2px)
+						(paddingBottom = 2px)
+						(align = "middle")
+					)
+					(tf
+						(class $TCH_TextBold)
+						(style
+							(width = 224px)
+							(fontSize = 10)
+							(textColor = 0x7DD3FC)
+							(textAlign = "left")
+						)
+						(bind text "txtDragHint")
+					)
+					# Language button
+					(block
+						(style
+							(width = 40px)
+							(height = 16px)
+							(backgroundColor = 0xCC0F172A)
+							(align = "center|middle")
+							(bind hitTest "isCursorActive")
+						)
+						(dispatch evTchLangClick args="{}" on='leftClick' (bind enabled "isCursorActive"))
+						(tf
+							(class $TCH_TextBold)
+							(style
+								(fontSize = 10)
+								(textColor = 0x38BDF8)
+								(textAlign = "center")
+							)
+							(bind text "'[' + activeLangUpper + ']'")
+						)
+					)
+				)
+			)
+
+			# Row 1: Ship name, flight time, distance
+			(hblock
+				(style
+					(width = 100%)
+					(align = "middle")
+					(hitTest = false)
+				)
+				(block
+					(style
+						(width = 18px)
+						(height = 18px)
+						(marginRight = 4px)
+						(backgroundSize = "fill")
+						(hitTest = false)
+						(bind backgroundImage "'url:../service_kit/ship_classes/icon_default_' + toLower(targetShipSubtype) + '.png'")
+					)
+				)
+				(tf
+					(class $TCH_TextBold)
+					(style
+						(fontSize = 13)
+						(width = 154px)
+						(elideMode = true)
+						(multiline = false)
+					)
+					(bind text "targetShipTier + ' ' + toUpper(targetShipName)")
+				)
+				(hblock
+					(style
+						(width = 98px)
+						(align = "right|middle")
+						(hgap = 4px)
+						(hitTest = false)
+					)
+					(tf
+						(class $TCH_TextBold)
+						(style
+							(fontSize = 12)
+							(textColor = 0x38BDF8)
+							(textAlign = "right")
+						)
+						(bind text "flightTimeText")
+					)
+					(tf
+						(class $TCH_Label)
+						(style
+							(fontSize = 11)
+							(textAlign = "right")
+						)
+						(bind text "'(' + distanceText + ')'")
+					)
+				)
+			)
+
+			# Divider
+			(block (style (width = 100%) (height = 1px) (backgroundColor = 0x3394A3B8) (hitTest = false)))
+
+			# Row 2: Angles
+			(hblock
+				(style
+					(width = 100%)
+					(hgap = 8px)
+					(align = "middle")
+					(hitTest = false)
+				)
+
+				(block
+					(style
+						(width = 134px)
+						(paddingLeft = 6px)
+						(paddingRight = 6px)
+						(paddingTop = 3px)
+						(paddingBottom = 3px)
+						(backgroundColor = 0x441E293B)
+						(hitTest = false)
+					)
+					(tf
+						(class $TCH_Label)
+						(bind text "txtTargetAngle")
+					)
+					(hblock
+						(style (align = "middle") (hgap = 6px) (hitTest = false))
+						(tf
+							(class $TCH_BigAngle)
+							(style (bind textColor "targetAngleColor"))
+							(bind text "toString(targetAngle90) + '°'")
+						)
+						(tf
+							(class $TCH_TextBold)
+							(style
+								(fontSize = 11)
+								(bind textColor "targetAngleColor")
+							)
+							(bind text "targetAngleStatus")
+						)
+					)
+				)
+
+				(block
+					(style
+						(width = 134px)
+						(paddingLeft = 6px)
+						(paddingRight = 6px)
+						(paddingTop = 3px)
+						(paddingBottom = 3px)
+						(backgroundColor = 0x441E293B)
+						(hitTest = false)
+					)
+					(tf
+						(class $TCH_Label)
+						(bind text "txtSelfAngle")
+					)
+					(hblock
+						(style (align = "middle") (hgap = 6px) (hitTest = false))
+						(tf
+							(class $TCH_BigAngle)
+							(style (bind textColor "selfAngleColor"))
+							(bind text "toString(selfAngle90) + '°'")
+						)
+						(tf
+							(class $TCH_TextBold)
+							(style
+								(fontSize = 11)
+								(bind textColor "selfAngleColor")
+							)
+							(bind text "selfAngleStatus")
+						)
+					)
+				)
+			)
+
+			# Row 3: Armor and overmatch
+			(block
+				(style
+					(width = 100%)
+					(vgap = 2px)
+					(hitTest = false)
+				)
+				(hblock
+					(style (width = 100%) (align = "middle") (hitTest = false))
+					(tf
+						(class $TCH_Label)
+						(style (width = 90px))
+						(bind text "txtLabelArmor")
+					)
+					(tf
+						(class $TCH_TextBold)
+						(style (fontSize = 12) (textColor = 0xF1F5F9))
+						(bind text "armorText + '  [' + targetClassShort + ']'")
+					)
+				)
+				(hblock
+					(style (width = 100%) (align = "middle") (hitTest = false))
+					(tf
+						(class $TCH_Label)
+						(style (width = 90px))
+						(bind text "txtLabelGun + ' (' + ownCaliberLabel + '):'")
+					)
+					(tf
+						(class $TCH_TextBold)
+						(style
+							(fontSize = 12)
+							(bind textColor "omColor")
+						)
+						(bind text "omText")
+					)
+				)
+			)
+
+			# Divider
+			(block (style (width = 100%) (height = 1px) (backgroundColor = 0x3394A3B8) (hitTest = false)))
+
+			# Row 4: Citadel guide
+			(hblock
+				(style
+					(width = 100%)
+					(backgroundColor = 0x55172231)
+					(paddingLeft = 0px)
+					(paddingRight = 6px)
+					(paddingTop = 4px)
+					(paddingBottom = 4px)
+					(hitTest = false)
+				)
+				(block
+					(style
+						(width = 3px)
+						(height = 100%)
+						(marginRight = 6px)
+						(bind backgroundColor "0xFF000000 + citadelColor")
+						(hitTest = false)
+					)
+				)
+				(block
+					(style
+						(width = 260px)
+						(vgap = 1px)
+						(hitTest = false)
+					)
+					(tf
+						(class $TCH_TextBold)
+						(style
+							(fontSize = 11)
+							(bind textColor "citadelColor")
+						)
+						(bind text "txtLabelCitadel + ' ' + citadelLabel")
+					)
+					(tf
+						(class $TCH_TextBase)
+						(style
+							(width = 260px)
+							(fontSize = 11)
+							(textColor = 0xE2E8F0)
+							(multiline = true)
+						)
+						(bind text "citadelTip")
+					)
+				)
+			)
+		)
+	)
+)
