@@ -1,0 +1,598 @@
+# ApproxAngleHUD (Unbound 2)
+# Visual approximate angle indicator (no numeric degree readout).
+
+(def constant AAH_CONFIG {
+	defaultOffsetX: 205,
+	defaultOffsetY: 115,
+
+	panelWidth: 276,
+	bgAlpha: 0.84,
+	scale: 1.0,
+
+	showWithoutTarget: false,
+	showOnCtrl: true,
+
+	colorRed: 0xFF4D4D,
+	colorYellow: 0xFFD147,
+	colorGreen: 0x4CE88A,
+	colorMuted: 0x94A3B8,
+	colorAccent: 0x38BDF8,
+	colorWhite: 0xF8FAFC
+})
+
+
+# Text Styles
+(def css $AAH_TextBase ()
+	(fontFamily = '$WWSDefaultFont')
+	(fontSize = 12)
+	(textColor = 0xE2E8F0)
+	(hitTest = false)
+	(filters
+		(dropShadow
+			(distance = 1)
+			(angle = 90)
+			(color = 0x000000)
+			(alpha = 0.85)
+			(blurX = 2.0)
+			(blurY = 2.0)
+			(strength = 1.2)
+			(quality = 1)
+		)
+	)
+)
+
+(def css $AAH_TextBold ()
+	(extends $AAH_TextBase)
+	(fontFamily = '$WWSDefaultFontBold')
+	(textColor = 0xFFFFFF)
+)
+
+(def css $AAH_Label ()
+	(extends $AAH_TextBase)
+	(fontSize = 10)
+	(textColor = 0x94A3B8)
+)
+
+
+# Locked target tracker
+(def macro AAH_TARGET_TRACKER (_avatars:expression, _targetId:expression)
+	(controller $Repeat renderer='AAH_TargetTrackerItem'
+		(bind count "_avatars.items.length"
+			(event "_avatars.evAdded")
+			(event "_avatars.evRemoved")
+		)
+		(exprs
+			(scope
+				(bind _currentTargetId "_targetId")
+			)
+		)
+	)
+)
+
+(def element AAH_TargetTrackerItem () layout=false
+	(scope
+		(var _currentTargetId:number = 0)
+		(var avatars:gfx = "$datahub.getCollection(CC.avatar)")
+		(var trackedEntity:gfx = "avatars.items[$index]" watch=false)
+		(var targetComponent:gfx = "trackedEntity && trackedEntity.hasComponent(CC.target) ? trackedEntity.target : null"
+			(event "trackedEntity.evAdded")
+			(event "trackedEntity.evRemoved")
+		)
+		(var targetFlags:number = "targetComponent ? targetComponent.flags : 0"
+			(event "targetComponent.evFlagsChanged")
+		)
+		(var isTargetLocked:bool = "(targetFlags & LOCKABLE_WEAPONS) > 0")
+	)
+	(dispatch evAahTargetChanged args="{entity: isTargetLocked ? trackedEntity : null}" dir="EventDirection.UP"
+		(bind enabled "isTargetLocked || _currentTargetId == trackedEntity.id")
+		(event "targetComponent.evFlagsChanged")
+	)
+	(dispatch evAahTargetChanged args="{entity: trackedEntity}" dir="EventDirection.UP" on='addedToStage'
+		(bind enabled "isTargetLocked")
+	)
+)
+
+
+# Visual approximate hull orientation pointer (no numeric degree readout)
+(def element AAH_HullIndicator (_rotDeg:number = 0, _fillColor:number = 0x94A3B8, _active:bool = false) layout=true
+	(style
+		(width = 34px)
+		(height = 34px)
+		(align = "center|middle")
+		(backgroundColor = 0x440F172A)
+		(hitTest = false)
+	)
+	# Subtle center reference axis
+	(block
+		(style
+			(position = "absolute")
+			(left = 16px)
+			(top = 3px)
+			(width = 2px)
+			(height = 28px)
+			(backgroundColor = 0x2294A3B8)
+			(hitTest = false)
+		)
+	)
+	# Rotated directional hull bar
+	(block
+		(style
+			(position = "absolute")
+			(left = 17px)
+			(top = 17px)
+			(width = 0px)
+			(height = 0px)
+			(bind rotation "_active ? _rotDeg : 0")
+			(hitTest = false)
+		)
+		# Hull body
+		(block
+			(style
+				(position = "absolute")
+				(left = -3px)
+				(top = -12px)
+				(width = 6px)
+				(height = 24px)
+				(bind backgroundColor "0xEE000000 + _fillColor")
+				(hitTest = false)
+			)
+		)
+		# Bow tip marker
+		(block
+			(style
+				(position = "absolute")
+				(left = -2px)
+				(top = -14px)
+				(width = 4px)
+				(height = 4px)
+				(backgroundColor = 0xFFFFFFFF)
+				(hitTest = false)
+			)
+		)
+	)
+)
+
+
+# Main HUD element
+(def element ApproxAngleHUD () layout=true
+	(scope
+		(macro STAGE_SIZE)
+
+		# Client language probe (1..11)
+		(var probeBattles:str = "tr('IDS_BATTLES')")
+		(var detectedLangIdx:number = "probeBattles == 'Savaşlar' ? 2
+										: probeBattles == 'Gefechte' ? 3
+										: probeBattles == 'Batailles' ? 4
+										: probeBattles == 'Bitwy' ? 5
+										: probeBattles == 'Batallas' ? 6
+										: probeBattles == 'Battaglie' ? 7
+										: probeBattles == 'Bitvy' ? 8
+										: probeBattles == 'Gevechten' ? 9
+										: probeBattles == 'Бої' ? 10
+										: probeBattles == 'Бои' ? 11
+										: 1")
+
+		# Drag and language click nonces
+		(event evAahDragStart)
+		(event evAahDragStop)
+		(event evAahLangClick)
+
+		(var dragStartNonce:number = 0 watch=false)
+		(bind dragStartNonce "dragStartNonce + 1" watch=false init=false (event "evAahDragStart"))
+
+		(var dragStopNonce:number = 0 watch=false)
+		(bind dragStopNonce "dragStopNonce + 1" watch=false init=false (event "evAahDragStop"))
+
+		(var langCycleNonce:number = 0 watch=false)
+		(bind langCycleNonce "langCycleNonce + 1" watch=false init=false (event "evAahLangClick"))
+
+		# Backend HUD component
+		(var aahWatcher:gfx = "$datahub.getPrimWatcher(CC.mods_DataComponent, 'modApproxAngleHUD')")
+		(var aahEntity:gfx = "aahWatcher.entity" (event "aahWatcher.event"))
+		(var aahComp:gfx = "aahEntity ? aahEntity.mods_DataComponent : null")
+		(var aahData:gfx = "aahComp ? aahComp.data : null" (event "aahComp.evDataChanged"))
+
+		(var pyVisible:bool = "aahData != null ? aahData.visible : true")
+		(var offsetX:number = "aahData != null ? aahData.offsetX : AAH_CONFIG.defaultOffsetX")
+		(var offsetY:number = "aahData != null ? aahData.offsetY : AAH_CONFIG.defaultOffsetY")
+		(var isDragging:bool = "aahData != null ? aahData.isDragging : false")
+		(var activeLangUpper:str = "aahData && aahData.langUpper ? aahData.langUpper : 'EN'")
+
+		# Localized labels
+		(var txtDragHint:str = "aahData && aahData.loc_drag_hint ? aahData.loc_drag_hint : 'CTRL + DRAG  (Shift: Snap)'")
+		(var txtNoTarget:str = "aahData && aahData.loc_no_target ? aahData.loc_no_target : 'No Target'")
+		(var txtTargetLabel:str = "aahData && aahData.loc_target_label ? aahData.loc_target_label : 'TARGET'")
+		(var txtSelfLabel:str = "aahData && aahData.loc_self_label ? aahData.loc_self_label : 'YOUR SHIP'")
+		(var txtBroadside:str = "aahData && aahData.loc_status_broadside ? aahData.loc_status_broadside : 'BROADSIDE'")
+		(var txtAngled:str = "aahData && aahData.loc_status_angled ? aahData.loc_status_angled : 'ANGLED'")
+		(var txtSteep:str = "aahData && aahData.loc_status_steep ? aahData.loc_status_steep : 'STEEP'")
+		(var txtUnitSec:str = "aahData && aahData.loc_unit_sec ? aahData.loc_unit_sec : 's'")
+		(var txtUnitKm:str = "aahData && aahData.loc_unit_km ? aahData.loc_unit_km : 'km'")
+
+		# Cursor state (Ctrl)
+		(var mouseComp:gfx = "$datahub.getSingleComponent(CC.mouse)")
+		(var isCursorActive:bool = "mouseComp ? mouseComp.active : false" (event "mouseComp.evActiveChanged"))
+		(var panelLeft:number = "(stageWidth / 2) + offsetX")
+		(var panelTop:number = "(stageHeight / 2) + offsetY")
+
+		# Camera and target state
+		(event evAahTargetChanged)
+
+		(var avatarsCollection:gfx = "$datahub.getCollection(CC.avatar)")
+		(var selfAvatarEntity:gfx = "$datahub.getSingleEntity(CC.playerAvatar)")
+		(var isSelfAlive:bool = "selfAvatarEntity && selfAvatarEntity.hasComponent(CC.health) ? selfAvatarEntity.health.isAlive : false"
+			(event "selfAvatarEntity.health.evIsAliveChanged")
+		)
+
+		(var cameraEntity:gfx = "$datahub.getSingleEntity(CC.camera)")
+		(var isTacticalMap:bool = "cameraEntity && cameraEntity.camera ? cameraEntity.camera.isTactical : false"
+			(event "cameraEntity.camera.evTacticalStateChanged")
+		)
+
+		(var currentTarget:gfx = "$event.entity" watch=false init=false
+			(event "evAahTargetChanged")
+		)
+		(var targetEntityId:number = "currentTarget ? currentTarget.id : 0")
+		(var targetEntity:gfx = "targetEntityId > 0 ? $datahub.getEntity(targetEntityId) : null")
+
+		(var targetComp:gfx = "targetEntity && targetEntity.hasComponent(CC.target) ? targetEntity.target : null"
+			(event "targetEntity.evAdded")
+			(event "targetEntity.evRemoved")
+		)
+		(var targetFlags:number = "targetComp ? targetComp.flags : 0"
+			(event "targetComp.evChanged")
+			(event "targetComp.evFlagsChanged")
+		)
+		(var isTargetLocked:bool = "targetEntity != null && (targetFlags & LOCKABLE_WEAPONS) > 0")
+		(var isTargetAlive:bool = "targetEntity && targetEntity.hasComponent(CC.health) ? targetEntity.health.isAlive : false"
+			(event "targetEntity.health.evIsAliveChanged")
+		)
+		(var targetWorldVisible:bool = "targetEntity && targetEntity.hasComponent(CC.visibility) ? targetEntity.visibility.visible : false"
+			(event "targetEntity.visibility.evChanged")
+		)
+		(var targetMapVisible:bool = "targetEntity && targetEntity.hasComponent(CC.visibility) ? targetEntity.visibility.mapVisible : false"
+			(event "targetEntity.visibility.evChanged")
+		)
+		(var isTargetVisible:bool = "targetWorldVisible && targetMapVisible")
+
+		(var hasActiveTarget:bool = "isTargetLocked && isTargetAlive && isTargetVisible")
+		(var isPanelVisible:bool = "isSelfAlive && !isTacticalMap && pyVisible && (hasActiveTarget || AAH_CONFIG.showWithoutTarget || (isCursorActive && AAH_CONFIG.showOnCtrl) || isDragging)")
+
+		# Approximate relative orientation (visual rotation + 3-tier qualitative state only)
+		(var selfMapPos:gfx = "selfAvatarEntity && selfAvatarEntity.hasComponent(CC.mapPosition) ? selfAvatarEntity.mapPosition : null")
+		(var selfYaw:number = "selfMapPos ? radToGrad(selfMapPos.yaw) : 0" (event "evEnterFrame"))
+		(var selfPos:gfx = "selfMapPos ? selfMapPos.position : null")
+		(var selfPosX:number = "selfPos ? selfPos.x : 0" (event "evEnterFrame"))
+		(var selfPosY:number = "selfPos ? selfPos.y : 0" (event "evEnterFrame"))
+
+		(var targetMapPos:gfx = "targetEntity && targetEntity.hasComponent(CC.mapPosition) ? targetEntity.mapPosition : null")
+		(var targetYaw:number = "targetMapPos ? radToGrad(targetMapPos.yaw) : 0" (event "evEnterFrame"))
+		(var targetPos:gfx = "targetMapPos ? targetMapPos.position : null")
+		(var targetPosX:number = "targetPos ? targetPos.x : 0" (event "evEnterFrame"))
+		(var targetPosY:number = "targetPos ? targetPos.y : 0" (event "evEnterFrame"))
+
+		(var deltaX:number = "targetPosX - selfPosX")
+		(var deltaY:number = "targetPosY - selfPosY")
+
+		(var rawTargetRel:number = "radToGrad(atan2(deltaY, deltaX)) - targetYaw - 90")
+		(var normTargetRel:number = "rawTargetRel + ((rawTargetRel > 540) ? -720 : (rawTargetRel > 180) ? -360 : (rawTargetRel < -540) ? 720 : (rawTargetRel < -180) ? 360 : 0)")
+		(var absTargetRel:number = "abs(normTargetRel)")
+		(var targetBandVal:number = "hasActiveTarget ? (absTargetRel > 90 ? 180 - absTargetRel : absTargetRel) : 0")
+
+		(var rawSelfRel:number = "180 + selfYaw + radToGrad(atan2(deltaX, deltaY))")
+		(var normSelfRel:number = "rawSelfRel + ((rawSelfRel > 540) ? -720 : (rawSelfRel > 180) ? -360 : (rawSelfRel < -540) ? 720 : (rawSelfRel < -180) ? 360 : 0)")
+		(var absSelfRel:number = "abs(normSelfRel)")
+		(var selfBandVal:number = "hasActiveTarget ? (absSelfRel > 90 ? 180 - absSelfRel : absSelfRel) : 0")
+
+		# Quantize visual pointer in 15-step visual increments (approximate visual indicator)
+		(var targetVisualRot:number = "hasActiveTarget ? (round(normTargetRel / 15) * 15) : 0")
+		(var selfVisualRot:number = "hasActiveTarget ? (round(normSelfRel / 15) * 15) : 0")
+
+		# 3-tier status (Green=Broadside, Yellow=Angled, Red=Steep for target; inverted safety colors for self)
+		(var targetStatusColor:number = "!hasActiveTarget ? AAH_CONFIG.colorMuted
+										: (targetBandVal <= 30) ? AAH_CONFIG.colorRed
+										: (targetBandVal <= 45) ? AAH_CONFIG.colorYellow
+										: AAH_CONFIG.colorGreen")
+		(var targetStatusText:str = "!hasActiveTarget ? '--'
+										: (targetBandVal <= 30) ? txtSteep
+										: (targetBandVal <= 45) ? txtAngled
+										: txtBroadside")
+
+		(var selfStatusColor:number = "!hasActiveTarget ? AAH_CONFIG.colorMuted
+										: (selfBandVal <= 30) ? AAH_CONFIG.colorGreen
+										: (selfBandVal <= 45) ? AAH_CONFIG.colorYellow
+										: AAH_CONFIG.colorRed")
+		(var selfStatusText:str = "!hasActiveTarget ? '--'
+										: (selfBandVal <= 30) ? txtSteep
+										: (selfBandVal <= 45) ? txtAngled
+										: txtBroadside")
+
+		# Flight time and distance
+		(var crosshairEntity:gfx = "$datahub.getSingleEntity(CC.crosshair)")
+		(var aimAssist:gfx = "crosshairEntity ? crosshairEntity.aimAssist : null")
+		(var liveFlightTime:number = "aimAssist ? aimAssist.collisionTime : 0" (event "evEnterFrame"))
+
+		(var timerComp:gfx = "$datahub.getSingleComponent(CC.timer)")
+		(var targetDistKm:number = "targetEntity && targetEntity.hasComponent(CC.distance) ? targetEntity.distance.distanceToShip : 0"
+			(event "timerComp.evInfrequent")
+		)
+		(var flightTimeText:str = "(liveFlightTime > 0.05) ? (formatFloatingPoint(liveFlightTime, 2) + ' ' + txtUnitSec) : ('-- ' + txtUnitSec)")
+		(var distanceText:str = "(targetDistKm > 0) ? (formatFloatingPoint(targetDistKm, 1) + ' ' + txtUnitKm) : ('-- ' + txtUnitKm)")
+
+		# Target ship name & tier only
+		(var targetShipRef:gfx = "targetEntity && targetEntity.hasComponent(CC.avatar) && targetEntity.avatar.ship ? targetEntity.avatar.ship.ref.ship : null")
+		(var targetShipTier:str = "targetShipRef ? targetShipRef.levelRome : ''")
+		(var targetShipSubtype:str = "targetShipRef ? targetShipRef.subtype : 'Cruiser'")
+		(var targetShipName:str = "targetShipRef ? tr(targetShipRef.nameIDS) : txtNoTarget")
+	)
+
+	# Report client language on mount
+	(bindcall externalCall 'inputMapping.onAction'
+		"['setUserPref', {value: detectedLangIdx, name: 'chatBoxWidth', subName: 'aahDetectedLang'}]"
+		init=false watch=false on='addedToStage'
+	)
+
+	# Send UI events via setUserPref
+	(bindcall externalCall 'inputMapping.onAction'
+		"['setUserPref', {value: dragStartNonce, name: 'chatBoxWidth', subName: 'aahDragStart'}]"
+		init=false watch=false (bind trigger "dragStartNonce") (bind enabled "dragStartNonce > 0")
+	)
+	(bindcall externalCall 'inputMapping.onAction'
+		"['setUserPref', {value: dragStopNonce, name: 'chatBoxWidth', subName: 'aahDragStop'}]"
+		init=false watch=false (bind trigger "dragStopNonce") (bind enabled "dragStopNonce > 0")
+	)
+	(bindcall externalCall 'inputMapping.onAction'
+		"['setUserPref', {value: langCycleNonce, name: 'chatBoxWidth', subName: 'aahLangCycle'}]"
+		init=false watch=false (bind trigger "langCycleNonce") (bind enabled "langCycleNonce > 0")
+	)
+
+	# Stop drag on Ctrl release
+	(dispatch evAahDragStop args="{}" (bind enabled "!isCursorActive") (bind trigger "isCursorActive"))
+
+	# Target tracker
+	(macro AAH_TARGET_TRACKER _avatars="avatarsCollection" _targetId="targetEntityId")
+
+	# Root container
+	(style
+		(position = "absolute")
+		(bind width "stageWidth")
+		(bind height "stageHeight")
+	)
+
+	# Main panel
+	(block
+		(bind visible "isPanelVisible")
+		(style
+			(position = "absolute")
+			(bind left "panelLeft")
+			(bind top "panelTop")
+			(bind width "AAH_CONFIG.panelWidth")
+			(scaleX = "AAH_CONFIG.scale")
+			(scaleY = "AAH_CONFIG.scale")
+		)
+
+		# Drag surface
+		(block
+			(class $FullsizeAbsolute)
+			(style
+				(backgroundColor = 0x00FFFFFF)
+				(bind hitTest "isCursorActive")
+			)
+			(dispatch evAahDragStart args="{}" on='mouseDown' (bind enabled "isCursorActive"))
+			(dispatch evAahDragStop args="{}" on='stageMouseUp')
+			(dispatch evAahDragStop args="{}" on='releaseOutside')
+		)
+
+		# Background
+		(block
+			(class $FullsizeAbsolute)
+			(style
+				(hitTest = false)
+				(backgroundColor = 0xE00B131E)
+				(alpha = "AAH_CONFIG.bgAlpha")
+			)
+		)
+
+		# Borders
+		(block (style (position = "absolute") (left = 0) (top = 0) (width = 100%) (height = 2px) (bind backgroundColor "isCursorActive ? 0xFF38BDF8 : (0xEE000000 + targetStatusColor)") (hitTest = false)))
+		(block (style (position = "absolute") (left = 0) (bottom = 0) (width = 100%) (height = 1px) (bind backgroundColor "isCursorActive ? 0xCC38BDF8 : 0x5564748B") (hitTest = false)))
+		(block (style (position = "absolute") (left = 0) (top = 0) (width = 1px) (height = 100%) (bind backgroundColor "isCursorActive ? 0xCC38BDF8 : 0x5564748B") (hitTest = false)))
+		(block (style (position = "absolute") (right = 0) (top = 0) (width = 1px) (height = 100%) (bind backgroundColor "isCursorActive ? 0xCC38BDF8 : 0x5564748B") (hitTest = false)))
+
+		# Content container
+		(block
+			(style
+				(width = 100%)
+				(paddingLeft = 10px)
+				(paddingRight = 10px)
+				(paddingTop = 8px)
+				(paddingBottom = 8px)
+				(vgap = 6px)
+			)
+
+			# Ctrl header bar
+			(block
+				(bind visible "isCursorActive")
+				(style
+					(width = 100%)
+				)
+				(block
+					(class $FullsizeAbsolute)
+					(style
+						(backgroundColor = 0x4438BDF8)
+						(hitTest = false)
+					)
+				)
+				(hblock
+					(style
+						(width = 100%)
+						(paddingLeft = 6px)
+						(paddingRight = 4px)
+						(paddingTop = 2px)
+						(paddingBottom = 2px)
+						(align = "middle")
+					)
+					(tf
+						(class $AAH_TextBold)
+						(style
+							(width = 204px)
+							(fontSize = 10)
+							(textColor = 0x7DD3FC)
+							(textAlign = "left")
+						)
+						(bind text "txtDragHint")
+					)
+					# Language button
+					(block
+						(style
+							(width = 40px)
+							(height = 16px)
+							(backgroundColor = 0xCC0F172A)
+							(align = "center|middle")
+							(bind hitTest "isCursorActive")
+						)
+						(dispatch evAahLangClick args="{}" on='leftClick' (bind enabled "isCursorActive"))
+						(tf
+							(class $AAH_TextBold)
+							(style
+								(fontSize = 10)
+								(textColor = 0x38BDF8)
+								(textAlign = "center")
+							)
+							(bind text "'[' + activeLangUpper + ']'")
+						)
+					)
+				)
+			)
+
+			# Row 1: Ship name, flight time, distance
+			(hblock
+				(style
+					(width = 100%)
+					(align = "middle")
+					(hitTest = false)
+				)
+				(block
+					(style
+						(width = 18px)
+						(height = 18px)
+						(marginRight = 4px)
+						(backgroundSize = "fill")
+						(hitTest = false)
+						(bind backgroundImage "'url:../service_kit/ship_classes/icon_default_' + toLower(targetShipSubtype) + '.png'")
+					)
+				)
+				(tf
+					(class $AAH_TextBold)
+					(style
+						(fontSize = 13)
+						(width = 134px)
+						(elideMode = true)
+						(multiline = false)
+					)
+					(bind text "targetShipTier + ' ' + toUpper(targetShipName)")
+				)
+				(hblock
+					(style
+						(width = 98px)
+						(align = "right|middle")
+						(hgap = 4px)
+						(hitTest = false)
+					)
+					(tf
+						(class $AAH_TextBold)
+						(style
+							(fontSize = 12)
+							(textColor = 0x38BDF8)
+							(textAlign = "right")
+						)
+						(bind text "flightTimeText")
+					)
+					(tf
+						(class $AAH_Label)
+						(style
+							(fontSize = 11)
+							(textAlign = "right")
+						)
+						(bind text "'(' + distanceText + ')'")
+					)
+				)
+			)
+
+			# Divider
+			(block (style (width = 100%) (height = 1px) (backgroundColor = 0x3394A3B8) (hitTest = false)))
+
+			# Row 2: Approximate visual angle indicators (no numeric degrees)
+			(hblock
+				(style
+					(width = 100%)
+					(hgap = 8px)
+					(align = "middle")
+					(hitTest = false)
+				)
+
+				# Target orientation card
+				(hblock
+					(style
+						(width = 124px)
+						(paddingLeft = 5px)
+						(paddingRight = 5px)
+						(paddingTop = 4px)
+						(paddingBottom = 4px)
+						(hgap = 7px)
+						(align = "middle")
+						(backgroundColor = 0x441E293B)
+						(hitTest = false)
+					)
+					(element AAH_HullIndicator _rotDeg="targetVisualRot" _fillColor="targetStatusColor" _active="hasActiveTarget")
+					(block
+						(style (vgap = 2px) (hitTest = false))
+						(tf
+							(class $AAH_Label)
+							(bind text "txtTargetLabel")
+						)
+						(tf
+							(class $AAH_TextBold)
+							(style
+								(fontSize = 12)
+								(bind textColor "targetStatusColor")
+							)
+							(bind text "targetStatusText")
+						)
+					)
+				)
+
+				# Own ship orientation card
+				(hblock
+					(style
+						(width = 124px)
+						(paddingLeft = 5px)
+						(paddingRight = 5px)
+						(paddingTop = 4px)
+						(paddingBottom = 4px)
+						(hgap = 7px)
+						(align = "middle")
+						(backgroundColor = 0x441E293B)
+						(hitTest = false)
+					)
+					(element AAH_HullIndicator _rotDeg="selfVisualRot" _fillColor="selfStatusColor" _active="hasActiveTarget")
+					(block
+						(style (vgap = 2px) (hitTest = false))
+						(tf
+							(class $AAH_Label)
+							(bind text "txtSelfLabel")
+						)
+						(tf
+							(class $AAH_TextBold)
+							(style
+								(fontSize = 12)
+								(bind textColor "selfStatusColor")
+							)
+							(bind text "selfStatusText")
+						)
+					)
+				)
+			)
+		)
+	)
+)

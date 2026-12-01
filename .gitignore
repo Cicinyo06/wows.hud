@@ -1,3 +1,4 @@
 *.pyc
 __pycache__/
-res_mods/PnFMods/TacticalCitadelHUD/config.json
+config.json
+*.zip
